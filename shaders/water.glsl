@@ -12,6 +12,11 @@
 #define MAX_LIGHTS   4
 #define MAX_ECLIPSES 8
 
+// Ringshine (ringshine.glh) evaluated per vertex instead of per pixel: it changes smoothly across the
+// surface, so interpolating it between vertices looks the same at a fraction of the cost.
+// Comment out to evaluate it per pixel again.
+#define RINGSHINE_VERTEX
+
 // Settings
 #define ANALYTIC_TRANSM
 #define HORIZON_FIX
@@ -72,6 +77,15 @@ const vec3  FaceBitangent = vec3(0.0, 0.01, 0.0);
 
 #ifdef ECL
 #include "eclipse_common.glh"
+#endif
+
+#if defined(RINGS) && defined(RINGSHINE)
+#include "ringshine.glh"
+#endif
+
+// The per-vertex ringshine path needs ringshine.glh
+#if !defined(RINGS) || !defined(RINGSHINE)
+#undef RINGSHINE_VERTEX
 #endif
 
 // Wave model
@@ -243,6 +257,15 @@ out vec3 fPositionLocal;
 out vec3 fTangent;
 out vec2 fWavesTexCoord;
 out float fWaveHeight;
+#if defined(RINGS) && defined(RINGSHINE_VERTEX)
+// Per-vertex ringshine, summed over the lights:
+//   0: ring light (rgb), mean direction to the ring light x      1: mean direction yz, west-lobe light rg
+//   2: west-lobe light b, west-lobe direction sum (xyz)            3: east-lobe direction sum (xyz)
+out vec4 fRingshine0;
+out vec4 fRingshine1;
+out vec4 fRingshine2;
+out vec4 fRingshine3;
+#endif
 
 void    SphereVertexCoordF(out vec3 pos, out vec3 tangent)
 {
@@ -360,6 +383,51 @@ void main()
 
     #endif
 
+
+    // Ringshine per vertex (same inputs as the fragment shader used: the position direction, which the
+    // fragment shader also uses as its ringshine normal, and the object-space light positions)
+    #if defined(RINGS) && defined(RINGSHINE_VERTEX)
+    {
+        vec3  rsN       = normalize(fPosition.xyz);
+        vec3  rsFragPos = rsN * Radiuses.w;
+        vec3  poleVec   = (SurfParams3.x == 0.0) ? vec3(0.0, 1.0, 0.0) : vec3(0.0, 0.0, 1.0);
+        float planetR   = Radiuses.w;
+        float rIn       = RingsParams.x / planetR;
+        float rOut      = (RingsParams.x + 1.0 / max(1e-6, RingsParams.w)) / planetR;
+        const vec3 lumW = vec3(0.2126, 0.7152, 0.0722);
+
+        float ringMaxLight = 0.0;
+        for (int li = 0; li < NLights; li++)
+            ringMaxLight = max(ringMaxLight, dot(LightColor[li].rgb, lumW));
+
+        vec3  rsLight = vec3(0.0), rsDir = vec3(0.0), rsInscW = vec3(0.0), rsDirW = vec3(0.0), rsDirE = vec3(0.0);
+        float rsLum = 0.0;
+        for (int i = 0; i < NLights; i++)
+        {
+            if (dot(LightColor[i].rgb, lumW) <= RINGSHINE_MIN_LIGHT * ringMaxLight) continue;
+            vec3  lightPos = LightPos[i] - rsFragPos;
+            vec3  lightVec = normalize(lightPos);
+            float starAng  = LightParams[i].x * inversesqrt(dot(lightPos, lightPos));
+            vec3  ringDir, lobeW, lobeE;
+            float fracW;
+            vec3  E = LightColor[i].rgb * RingshineIrradiance(i, rsN, poleVec, lightVec, starAng,
+                                            rIn, rOut, 1.0, planetR, EllipsGrav.xyz, ringDir, lobeW, lobeE, fracW);
+            float lum = dot(E, lumW);
+            rsLight += E;
+            rsDir   += ringDir * lum;
+            rsLum   += lum;
+            rsInscW += E * fracW;
+            rsDirW  += lobeW * (lum * fracW);
+            rsDirE  += lobeE * (lum * (1.0 - fracW));
+        }
+        vec3 m = (rsLum > 0.0) ? rsDir / rsLum : rsN;           // mean direction (mean elevation) of the ring light
+        fRingshine0 = vec4(rsLight, m.x);
+        fRingshine1 = vec4(m.yz, rsInscW.rg);
+        fRingshine2 = vec4(rsInscW.b, rsDirW);
+        fRingshine3 = vec4(rsDirE, 0.0);
+    }
+    #endif
+
     #ifdef LOGVS
         gl_Position.z = (log2(max(1.0e-6, 1.0 + gl_Position.w)) * LogZParams - 1.0) * gl_Position.w;
     #endif
@@ -378,6 +446,12 @@ in vec3 fPositionLocal;
 in vec3 fTangent;
 in vec2 fWavesTexCoord;
 in float fWaveHeight;
+#if defined(RINGS) && defined(RINGSHINE_VERTEX)
+in vec4 fRingshine0;    // per-vertex ringshine, see the vertex shader
+in vec4 fRingshine1;
+in vec4 fRingshine2;
+in vec4 fRingshine3;
+#endif
 
 #ifdef INTEL
 out vec4 FragColor;
@@ -542,6 +616,23 @@ void main()
     vec3  ambSeaAccum  = AmbientColor.rgb * WaterSurfColor.rgb;
     vec3  foamLightAccum = AmbientColor.rgb * 0.30;
     float EclipseMask  = 1.0;
+
+    // Ringshine: brightest light (for RINGSHINE_MIN_LIGHT) and the merged inscatter sums
+    #if defined(RINGSHINE) && defined(RINGS)
+      #ifdef RINGSHINE_VERTEX
+        // Interpolated from the vertices (all lights already summed there)
+        vec3  ringInscLightW = vec3(fRingshine1.zw, fRingshine2.x);     // west / east lobes
+        vec3  ringInscLightE = max(fRingshine0.rgb - ringInscLightW, vec3(0.0));
+        vec3  ringInscDirW   = fRingshine2.yzw, ringInscDirE = fRingshine3.xyz;
+      #else
+        float ringMaxLight = 0.0;
+        for (int li = 0; li < NLights; li++)
+            ringMaxLight = max(ringMaxLight, dot(LightColor[li].rgb, vec3(0.2126, 0.7152, 0.0722)));
+        vec3  ringInscLightW = vec3(0.0), ringInscLightE = vec3(0.0);   // west / east lobes
+        vec3  ringInscDirW   = vec3(0.0), ringInscDirE   = vec3(0.0);
+      #endif
+    #endif
+
     for (int i=0; i<NLights; i++)
     {
         vec3 lightPos = LightPos[i] - FragPos;
@@ -560,8 +651,13 @@ void main()
             MieHorFade = smoothstep(0.0, AtmoParams2.y, EyeMuS);
         #endif
 
-        float Shadow = 1.0;
-        #if (SHADOW && !defined(PLANEMO))
+	    // Rings and eclipse shadows
+        vec3 ShadowColor = vec3(1.0);
+        vec3 eclFactor   = vec3(1.0);   // eclipse tint only, never RingsShadow
+
+	    #if (SHADOW && !defined(PLANEMO) && defined(BLOODMOON))
+
+            // Rings shadow
             #ifdef RINGS
                 vec2  shadowProj;
                 float cosPhi;
@@ -576,19 +672,51 @@ void main()
                     cosPhi = abs(lightVec.z);
                 }
                 float texU = (length(shadowProj) * EyePosLocal.w - RingsParams.x) * RingsParams.w;
-                Shadow *= RingsShadow(texU, cosPhi);
+                ShadowColor *= RingsShadow(texU, cosPhi);
+            #endif
+
+            // Eclipse shadows & Atmospheric Refraction Tinting
+            #ifdef ECL
+				float lightAngularRadius = asin(clamp(LightParams[i].x * invLightDist, 0.0, 1.0));
+                vec3 eclColor = EclipseShadowColoredAuto(i, MAX_ECLIPSES, FragPosS, lightPosEll * invLightDist, lightAngularRadius);
+                eclFactor = mix(vec3(1.0), eclColor, AmbientColor.a);
+                ShadowColor *= eclFactor;
+                float eclipse = 1.0 - clamp(dot(eclColor, vec3(0.33333)), 0.0, 1.0);
+                eclipse *= step(0.0, dot(lightPosEll, FragPosS));
+                EclipseMask *= 1.0 - eclipse;
+            #endif
+
+        #endif // shadows
+
+        #if (SHADOW && !defined(PLANEMO) && !defined(BLOODMOON))
+            #ifdef RINGS
+                vec2  shadowProj;
+                float cosPhi;
+                if (SurfParams3.x == 0.0)
+                {
+                    shadowProj = (fPosition.xz - lightPos.xz * min(fPosition.y / lightPos.y, 0.0)) * EllipsGrav.xz;
+                    cosPhi = abs(lightVec.y);
+                }
+                else
+                {
+                    shadowProj = (fPosition.xy - lightPos.xy * min(fPosition.z / lightPos.z, 0.0)) * EllipsGrav.xy;
+                    cosPhi = abs(lightVec.z);
+                }
+                float texU = (length(shadowProj) * EyePosLocal.w - RingsParams.x) * RingsParams.w;
+                ShadowColor *= RingsShadow(texU, cosPhi);
             #endif
             #ifdef ECL
 				float lightAngularRadius = asin(clamp(LightParams[i].x * invLightDist, 0.0, 1.0));
                 float eclipse = EclipseShadowFar(i, MAX_ECLIPSES, FragPosS, lightPosEll * invLightDist, lightAngularRadius);
-                Shadow *= 1.0 - AmbientColor.a * eclipse;
+                eclFactor = vec3(1.0 - AmbientColor.a * eclipse);
+                ShadowColor *= eclFactor;
                 eclipse *= step(0.0, dot(lightPosEll, FragPosS));
                 EclipseMask *= 1.0 - eclipse;
             #endif
         #endif
 
         float HorShadow = clamp(NdotLS * 500.0, 0.0, 1.0);
-        vec3  sunLight = LightColor[i].rgb * Shadow;
+        vec3  sunLight = LightColor[i].rgb * ShadowColor;
         vec3 sunLightHorShadow = sunLight * HorShadow;
         #ifdef ATMO
             sunLightHorShadow *= transmittanceDens(sqrtFragH, NdotLS);
@@ -597,9 +725,9 @@ void main()
         float NdotL = clamp(dot(normVec, lightVecTS), 0.0, 1.0);
         vec3 sunLightN = sunLightHorShadow * NdotL;
         vec3 sunLightW = sunLightHorShadow * NdotLSC;
-        vec3 ambSeaTerm = LightColor[i].rgb * (NdotLSC * Shadow * SurfParams2.y);
+        vec3 ambSeaTerm = LightColor[i].rgb * (NdotLSC * ShadowColor * SurfParams2.y);
         #ifdef ATMO
-            vec3 skyIrrad = irradiance(FragH, NdotLS) * sunLight * Shadow * AtmoParams1.z;
+            vec3 skyIrrad = irradiance(FragH, NdotLS) * sunLight * ShadowColor * AtmoParams1.z;
             sunLightW  += skyIrrad;
             ambSeaTerm += skyIrrad;
         #endif
@@ -621,7 +749,102 @@ void main()
             else
                 Inscatter += inscatterGround(lightVec) * sunLight;
         #endif
+    
+        // Atmospheric Ringshine Illumination (analytic, see ringshine.glh)
+        // Concept, Sky Inscattering & Analytical Eclipses and Planet Shadow: Donatelo200
+        // Multi-Band Integral & Analytical Shadow Cylinder (shadow_occ): JustNoetic
+        // (per pixel here; with RINGSHINE_VERTEX it comes from the vertex shader, after this loop)
+        #if defined(RINGSHINE) && defined(RINGS) && !defined(RINGSHINE_VERTEX)
+        {
+            vec3  poleVec = (SurfParams3.x == 0.0) ? vec3(0.0, 1.0, 0.0) : vec3(0.0, 0.0, 1.0);
+            float planetR = Radiuses.w;
+            float rIn     = RingsParams.x / planetR;
+            float rOut    = (RingsParams.x + 1.0 / max(1e-6, RingsParams.w)) / planetR;
+            float starAng = LightParams[i].x * inversesqrt(dot(lightPos, lightPos));
+
+            vec3 ringLightDir = Normal;
+            vec3 ringLobeW = Normal, ringLobeE = Normal;
+            float ringFracW = 0.5;
+            vec3 total_ring_light = vec3(0.0);
+            if (dot(LightColor[i].rgb, vec3(0.2126, 0.7152, 0.0722)) > RINGSHINE_MIN_LIGHT * ringMaxLight)
+                total_ring_light = LightColor[i].rgb * RingshineIrradiance(i, Normal, poleVec, lightVec, starAng,
+                                        rIn, rOut, 1.0, planetR, EllipsGrav.xyz, ringLightDir,
+                                        ringLobeW, ringLobeE, ringFracW);
+
+            // Ground surface terrain & sea diffuse illumination from ringshine,
+            // attenuated along the actual direction to the rings (not the latitude)
+            vec3 ringshine_surf = total_ring_light * RINGSHINE_DIFFUSE_NORM;
+            #if (defined(ATMO) && !defined(PLANEMO))
+                ringshine_surf *= transmittanceDens(sqrtFragH, max(dot(Normal, ringLightDir), 0.0));
+            #endif
+
+            diffSeaAccum += WaterSurfColor.rgb * ringshine_surf;
+
+            // Atmospheric ground inscattering for ringshine
+            #if (defined(ATMO) && !defined(PLANEMO))
+                #if RINGSHINE_MERGE_INSCATTER
+                    float lumR = dot(total_ring_light, vec3(0.2126, 0.7152, 0.0722));
+                    ringInscLightW += total_ring_light * ringFracW;
+                    ringInscLightE += total_ring_light * (1.0 - ringFracW);
+                    ringInscDirW   += ringLobeW * (lumR * ringFracW);
+                    ringInscDirE   += ringLobeE * (lumR * (1.0 - ringFracW));
+                #else
+                float savedEyeMuS = EyeMuS;
+                float savedMieHorFade = MieHorFade;
+
+                for (int lobe = 0; lobe < 2; lobe++)
+                {
+                    vec3 lobeDir   = (lobe == 0) ? ringLobeW : ringLobeE;
+                    vec3 lobeLight = total_ring_light * ((lobe == 0) ? ringFracW : 1.0 - ringFracW);
+                    EyeMuS = clamp(dot(normalize(EyePosM), lobeDir), -1.0, 1.0);
+                    MieHorFade = smoothstep(0.0, AtmoParams2.y, EyeMuS);
+                    if (atmoHorFix)
+                        Inscatter += inscatterGroundFix(lobeDir) * lobeLight;
+                    else
+                        Inscatter += inscatterGround(lobeDir) * lobeLight;
+                }
+
+                EyeMuS = savedEyeMuS;
+                MieHorFade = savedMieHorFade;
+                #endif
+            #endif
+        }
+        #endif
+	
+	}
+
+    // Per-vertex ringshine: sea diffuse light (all lights summed in the vertex shader),
+    // attenuated along the mean direction to the ring light
+    #if defined(RINGSHINE) && defined(RINGS) && defined(RINGSHINE_VERTEX)
+    {
+        vec3 ringshine_surf = fRingshine0.rgb * RINGSHINE_DIFFUSE_NORM;
+        #if (defined(ATMO) && !defined(PLANEMO))
+            vec3 ringMeanDir = vec3(fRingshine0.w, fRingshine1.xy);
+            ringshine_surf *= transmittanceDens(sqrtFragH, max(dot(Normal, ringMeanDir), 0.0));
+        #endif
+        diffSeaAccum += WaterSurfColor.rgb * ringshine_surf;
     }
+    #endif
+
+    #if defined(RINGSHINE) && defined(RINGS) && defined(ATMO) && !defined(PLANEMO)
+    #if RINGSHINE_MERGE_INSCATTER || defined(RINGSHINE_VERTEX)
+        // Ringshine inscatter for all lights, one lookup per lobe (west / east of the meridian): the direction
+        // depends on the receiver, not on the light, so the lights can share it
+        float savedEyeMuSR = EyeMuS, savedMieHorFadeR = MieHorFade;
+        for (int lobe = 0; lobe < 2; lobe++)
+        {
+            vec3 lobeLight = (lobe == 0) ? ringInscLightW : ringInscLightE;
+            vec3 lobeSum   = (lobe == 0) ? ringInscDirW   : ringInscDirE;
+            if (dot(lobeLight, vec3(1.0)) <= 0.0) continue;
+            vec3 ringDirM = RingshineMergeDir(lobeSum, dot(lobeLight, vec3(0.2126, 0.7152, 0.0722)), Normal);
+            EyeMuS = clamp(dot(normalize(EyePosM), ringDirM), -1.0, 1.0);
+            MieHorFade = smoothstep(0.0, AtmoParams2.y, EyeMuS);
+            if (atmoHorFix) Inscatter += inscatterGroundFix(ringDirM) * lobeLight;
+            else            Inscatter += inscatterGround(ringDirM) * lobeLight;
+        }
+        EyeMuS = savedEyeMuSR; MieHorFade = savedMieHorFadeR;
+    #endif
+    #endif
 
     ambSeaAccum *= WaterSurfColor.rgb;
     diffSeaAccum *= SurfParams5.x;

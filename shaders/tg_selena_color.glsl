@@ -688,6 +688,22 @@ vec4  ColorMapSelena(vec3 point, in BiomeData biomeData)
         surf = DetailTextureMulti(detUV, BIOME_ROCK);;
 	}
 	
+	/* // Piece of shit that refuses to work D:<
+	float global;
+	if (volcanoActivity >= 1 && riftsMagn != 0.0)
+	{
+		float megaRifts;
+		noiseOctaves = 12.0;
+		noiseLacunarity = 2.1;
+		megaRifts = 1.0 - smoothstep(0.1, 0.0, JordanTurbulence(p + distort * mod(riftsMagn, 0.01) + Randomize, 0.8, 0.5, 0.6, 0.35, mainFreq, riftsFreq, 1.0) * riftsSin); // Mine
+		global = megaRifts;
+		// surf.color.rgb = mix(surf.color.rgb, vec3(1.0), megaRifts);
+	}
+	else
+	{
+		global = 1.0 - JordanTurbulence(p * _hillsMagn + distort + Randomize, 0.8, 0.5, 0.6, 0.35, 0.0, 1.8, 1.0); // Mine
+	}*/
+	
 	// GlobalModifier // ColorVary apply
 	surf.color.rgb *= mix(colorVary, vec3(1.0), vary);
 	

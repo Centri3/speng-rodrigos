@@ -469,17 +469,17 @@ float   HeightMapSelena(vec3 point)
 
 	if (_cracksOctaves > 0)
 	{
-		_hillsFreq = hillsFreq * (pow(0.99,(1 / (1 + volcanoActivity * 2) * hillsFreq)) * 5 + 1);  //Let aquarias have some fun
+		_hillsFreq = hillsFreq * (pow(0.99, (1 / (1 + volcanoActivity * 2) * hillsFreq)) * 5 + 1);  //Let aquarias have some fun
 	}
 
 	if (volcanoActivity < 1 && _cracksOctaves == 0)
 	{
-		_hillsFreq = hillsFreq * (pow(0.99,(1 / (1 + volcanoActivity * 2) * hillsFreq)) * 2 + 1);  //Lower hillsFreq for smooter plains?
+		_hillsFreq = hillsFreq * (pow(0.99, (1 / (1 + volcanoActivity * 2) * hillsFreq)) * 2 + 1);  //Lower hillsFreq for smooter plains?
 	}
 
 	if (volcanoActivity >= 1 && _cracksOctaves == 0)
 	{
-		_hillsFreq = hillsFreq * (pow(0.99,(1 / (5 - volcanoActivity * 2) * hillsFreq)) * 2 + 1);   // / (volcanoActivity * 2 - 1) ;  //Lower hillsFreq for smooter plains?
+		_hillsFreq = hillsFreq * (pow(0.99, (1 / (5 - volcanoActivity * 2) * hillsFreq)) * 2 + 1);   // / (volcanoActivity * 2 - 1) ;  //Lower hillsFreq for smooter plains?
 	}
 	
 	// Fetch variables // Planet types
@@ -551,17 +551,20 @@ float   HeightMapSelena(vec3 point)
 	vec3 pp = (point + Randomize) * (0.0005 * _hillsFreq / (_hillsMagn * _hillsMagn));
 	
 	float global;
+	float megaRifts;
 	if (volcanoActivity >= 1 && riftsMagn != 0.0)
 	{
-		noiseOctaves = 10.0;
+		noiseOctaves = 12.0;
 		noiseLacunarity = 2.1;
 		noiseOffset = inv2montesSpiky;
-		global = 1.0 - smoothstep(0.1, 0.0, JordanTurbulence(p + distort * (riftsMagn / 50) + Randomize, 0.8, 0.5, 0.6, 0.35, 0.0, 1.8, 1.0) * riftsSin); // Mine
+		megaRifts = 1.0 - smoothstep(0.1, 0.0, JordanTurbulence(p + distort * mod(riftsMagn, 0.01) + Randomize, 0.8, 0.5, 0.6, 0.35, mainFreq, riftsFreq, 1.0) * riftsSin); // Mine
+		global = megaRifts;
 	}
 	else
 	{
 		global = 1.0 - JordanTurbulence(p * _hillsMagn + distort + Randomize, 0.8, 0.5, 0.6, 0.35, 0.0, 1.8, 1.0); // Mine
 	}
+	
 	float fr = 0.20 * (1.5 - RidgedMultifractal(pp, 2.0));
 	fr *= 1.0 - smoothstep(0.04, 0.01, global - seaLevel);
 	
@@ -572,16 +575,19 @@ float   HeightMapSelena(vec3 point)
 	venus = Fbm((point + distort + Randomize) * venusFreq + 0.1) * (venusMagn + 0.1);
 	global = (global + 0.8 * venus + (0.000006 * ((_hillsFreq + 1500) / _hillsMagn)) * fr - seaLevel) * 0.5 + seaLevel;
 
-	float mr = 1.0 + 2 * Fbm(point + distort) + 7 * (1.5 - RidgedMultifractalEroded(pp * 0.8, 8.0, erosion)) - 6 * (1.5 - RidgedMultifractalEroded(pp * 0.1, 8.0, erosion));
+	float mr = 1.0 + 2 * Fbm(point + distort) + 7 * (1.5 - RidgedMultifractalEroded(point * 0.8, 8.0, erosion)) - 6 * (1.5 - RidgedMultifractalEroded(point * 0.1, 8.0, erosion));
 
 	mr = smoothstep(0.0, 1.0, 0.2 * mr * mr);
 
 	mr *= 1 - smoothstep(-0.01, 0.00, seaLevel - global);
-	mr = 0.1 * _hillsFreq * smoothstep(0.0, 1.0, mr);
+	mr = 0.1 * smoothstep(0.0, 1.0, mr);
 	global =  mix(global, global + 0.0003, mr);
 	float mask = 1.0;
+		
+	float fr1 = mod(fr, 0.1);
+	float mr1 = mod(mr, 0.1);
 	
-	global = global + 0.001 * ((fr * mr) * _hillsMagn);
+	global = global + canyonsMagn * ((fr1 * mr1) * _hillsMagn);
 	
 	// GlobalModifier // Set global height
 	float height = global;
