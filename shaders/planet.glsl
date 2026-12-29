@@ -23,6 +23,11 @@
 #define MAX_LIGHTS   4
 #define MAX_ECLIPSES 8
 
+// Gloss: the shiny reflection of sunlight on solid ground. Seas are not affected.
+// 0.0 = matte, no gloss; 1.0 = SpaceEngine's normal gloss; values in between give a softer sheen.
+#define LAND_GLOSS 0.0      // dirt, rock, sand, plants
+#define ICE_GLOSS  0.0      // snow and ice
+
 // Settings
 #define PLANCK_TEXTURE
 #define ANALYTIC_TRANSM
@@ -943,6 +948,15 @@ void main()
             roughTer = mix(roughTer, roughDetail, detailFade);
             aoTer    = mix(aoTer,    aoDetail,    detailFade);
         #endif
+
+        // Scale the gloss of land and of snow / ice. The color map's alpha (roughMap) tells them apart:
+        // procedural planets: ice = 1, land = 0.1 or less; Earth (SurfParams1.w == 1): water = 1, ice = 0.1, land = 0.
+        // The sea bottom has a high alpha too, so it is excluded and counts as land.
+        float iceMask = mix(smoothstep(0.3, 0.7, roughMap), smoothstep(0.02, 0.08, roughMap), SurfParams1.w);
+        iceMask *= 1.0 - waterMask;
+        float landGloss = mix(LAND_GLOSS, ICE_GLOSS, iceMask);
+        // Water on the real Earth's water map keeps its shine
+        specTer *= mix(landGloss, 1.0, waterMask * SurfParams1.w);
 
     #endif // ACLOUDS
            
