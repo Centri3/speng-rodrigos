@@ -26,7 +26,7 @@
 // Gloss: the shiny reflection of sunlight on solid ground. Seas are not affected.
 // 0.0 = matte, no gloss; 1.0 = SpaceEngine's normal gloss; values in between give a softer sheen.
 #define LAND_GLOSS 0.0      // dirt, rock, sand, plants
-#define ICE_GLOSS  0.0      // snow and ice
+#define ICE_GLOSS  0.3      // snow and ice
 
 // Settings
 #define PLANCK_TEXTURE

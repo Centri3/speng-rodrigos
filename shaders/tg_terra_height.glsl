@@ -547,7 +547,7 @@ void HeightMapTerra(vec3 point, out vec4 HeightBiomeMap)
 	// again, limit it to _seaLevel.
 	if (oceanType != 0.0)
 	{
-		global = mix(global + 0.1, pow(2.71828, global + 0.1) * _hillsMagn, smoothstep(_seaLevel, 1.2, global));
+		global = mix(global + 0.3, pow(2.71828, global + 0.1) * _hillsMagn, smoothstep(_seaLevel, 1.2, global));
 	}
 
 	// Venus-like structure
@@ -1099,7 +1099,7 @@ void HeightMapTerra(vec3 point, out vec4 HeightBiomeMap)
 	{
 		// smoothly limit the height
 		height = softPolyMin(height, 0.99, 0.3);
-		height = softPolyMax(height, 0.05, 0.1);
+		// height = softPolyMax(height, 0.05, 0.1);
 	}
 
 	if (riversMagn > 0.0)
